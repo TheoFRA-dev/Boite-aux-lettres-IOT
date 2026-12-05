@@ -1,0 +1,1392 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1c2e">
+<title>Ma Boîte aux Lettres Connectée</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%AB%3C/text%3E%3C/svg%3E">
+<!-- Police Archivo (largeur variable) ; sans Internet, la page garde une police système -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&display=swap">
+<!--
+  ==========================================================================
+  SUPERVISION — BOÎTE AUX LETTRES CONNECTÉE (projet IoT, Raspberry Pi + MQTT)
+  ==========================================================================
+  Fichier unique et autonome : HTML + CSS + JavaScript, aucun serveur applicatif requis.
+  Le mode d'emploi complet (installation du Raspberry, test, dépannage) est dans README.md.
+
+  Fonctionnement :
+    - le Raspberry Pi publie son état (JSON) sur le topic  boiteauxlettres/etat
+    - cette page s'y abonne et met l'affichage à jour à chaque message reçu
+    - les boutons publient une commande (JSON) sur le topic  boiteauxlettres/commande
+
+  Réglages : tout se trouve en haut du <script>, section « 1. CONFIGURATION ».
+
+  Pour la démo au téléphone en réseau local, le plus simple est que le Raspberry
+  serve lui-même cette page en http :
+      cd dossier_de_la_page  &&  python3 -m http.server 8000
+  puis ouvrir  http://IP_DU_PI:8000  sur le téléphone (même Wi-Fi que le Pi).
+  Avec BROKER_URL = "auto", la page se connecte alors toute seule au broker du Pi.
+  Le téléphone doit avoir Internet pour charger mqtt.js depuis le CDN.
+
+  Côté Raspberry Pi, Mosquitto doit accepter les connexions WebSocket
+  (un navigateur ne sait pas parler MQTT « brut » sur le port 1883).
+  Fichier /etc/mosquitto/conf.d/boite.conf :
+
+      listener 1883
+      listener 9001
+      protocol websockets
+      allow_anonymous true
+
+  (allow_anonymous true : sans mot de passe, à réserver à un test en réseau local.
+   Ne pas ajouter de commentaire en fin de ligne : Mosquitto le lirait comme une valeur.)
+  puis :  sudo systemctl restart mosquitto
+
+  Conseil : publiez l'état avec l'option « retain » (retain=True en Python).
+  Le broker garde alors le dernier état et l'envoie dès qu'on ouvre la page,
+  au lieu d'attendre la prochaine publication du Raspberry.
+-->
+<style>
+  /* ------------------------------------------------------------------
+     Couleurs principales (réutilisées partout via var(--nom))
+     Les bandes rouge / blanc / bleu reprennent le bord des enveloppes « Par avion ».
+     ------------------------------------------------------------------ */
+  :root {
+    --nuit: #0f1c2e;          /* fond de page, bleu nuit */
+    --nuit-clair: #1b2d47;    /* fonds sombres secondaires (toasts, pastilles) */
+    --papier: #ffffff;        /* cartes */
+    --papier-gris: #f2f5f9;   /* zones grisées dans les cartes */
+    --encre: #12213a;         /* texte principal */
+    --encre-douce: #56657d;   /* texte secondaire */
+    --trait: #e1e7ef;         /* bordures et pistes des jauges */
+    --rouge: #c8233a;         /* rouge « Par avion » : alertes et courrier */
+    --bleu: #1f4fa8;          /* bleu « Par avion » : accents et focus */
+    --gris-boite: #9aa6b8;    /* boîte aux lettres vide */
+    --vert: #19a463;          /* connecté / succès */
+    --orange: #e07b16;        /* connexion en cours / avertissement */
+
+    --police: "Archivo", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    --rayon: 16px;
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: var(--police);
+    font-size: 16px;
+    line-height: 1.5;
+    color: var(--encre);
+    background:
+      radial-gradient(900px 480px at 50% -160px, rgba(31, 79, 168, .45), rgba(31, 79, 168, 0) 70%),
+      var(--nuit);
+  }
+
+  /* Marges qui respectent l'encoche des iPhone, en portrait comme en paysage */
+  .conteneur {
+    max-width: 980px;
+    margin: 0 auto;
+    padding:
+      max(18px, env(safe-area-inset-top))
+      max(16px, env(safe-area-inset-right))
+      calc(32px + env(safe-area-inset-bottom))
+      max(16px, env(safe-area-inset-left));
+  }
+
+  /* ---------------------------- En-tête ---------------------------- */
+  .entete {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px 16px;
+    margin-bottom: 20px;
+    color: #fff;
+  }
+  .entete-titre { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .logo { width: 42px; height: 42px; flex: none; }
+  h1 {
+    margin: 0;
+    font-size: clamp(1.15rem, 1.4vw + .85rem, 1.6rem);
+    font-weight: 750;
+    font-stretch: 112%;
+    letter-spacing: -.01em;
+    line-height: 1.15;
+  }
+
+  /* Indicateur de connexion au broker : point vert / orange / rouge */
+  .statut-connexion {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 13px 6px 11px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, .07);
+    border: 1px solid rgba(255, 255, 255, .14);
+    font-size: .875rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .point { width: 10px; height: 10px; border-radius: 50%; background: var(--gris-boite); flex: none; }
+  .statut-connexion[data-statut="connecte"] .point { background: var(--vert); box-shadow: 0 0 0 4px rgba(25, 164, 99, .22); }
+  .statut-connexion[data-statut="connexion"] .point { background: var(--orange); animation: clignote 1.1s infinite; }
+  .statut-connexion[data-statut="deconnecte"] .point { background: #ef4b5f; box-shadow: 0 0 0 4px rgba(239, 75, 95, .22); }
+  @keyframes clignote { 50% { opacity: .3; } }
+
+  /* --------------------- Bandeau d'erreur de connexion --------------------- */
+  .bandeau-erreur {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    margin: 0 0 18px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: #fff0f1;
+    border-left: 5px solid var(--rouge);
+    color: #5d0f1b;
+    overflow-wrap: anywhere;
+  }
+  .bandeau-erreur[hidden] { display: none; }
+  .bandeau-erreur svg { width: 22px; height: 22px; flex: none; margin-top: 2px; color: var(--rouge); }
+  .bandeau-erreur strong { display: block; margin-bottom: 2px; font-weight: 700; }
+  .bandeau-erreur p { margin: 0; font-size: .92rem; }
+
+  /* ------------------------------ Cartes ------------------------------ */
+  .carte {
+    background: var(--papier);
+    border-radius: var(--rayon);
+    padding: 20px;
+    margin-bottom: 16px;
+  }
+  h2 {
+    margin: 0 0 14px;
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+  .sous-titre-carte { margin: -10px 0 14px; font-size: .85rem; color: var(--encre-douce); }
+
+  /* =======================================================================
+     CARTE PRINCIPALE : devient une enveloppe « Par avion » quand du courrier arrive
+     ======================================================================= */
+  .carte-etat {
+    position: relative;
+    margin-bottom: 16px;
+    padding: 9px;                       /* épaisseur du bord rayé */
+    border-radius: 22px;
+    background: var(--papier);
+    isolation: isolate;
+  }
+  /* Bord rayé rouge / blanc / bleu : invisible tant que la boîte est vide */
+  .carte-etat::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    /* Deux motifs complets par carreau de 80 px : le défilement boucle sans raccord visible */
+    background-image: linear-gradient(-45deg,
+      var(--rouge) 0 15%, #fff 15% 25%, var(--bleu) 25% 40%, #fff 40% 50%,
+      var(--rouge) 50% 65%, #fff 65% 75%, var(--bleu) 75% 90%, #fff 90% 100%);
+    background-size: 80px 80px;
+    opacity: 0;
+    transition: opacity .6s ease;
+  }
+  .carte-etat[data-etat="courrier"]::before { opacity: 1; }
+
+  .carte-etat-interieur {
+    position: relative;
+    display: grid;
+    justify-items: center;
+    text-align: center;
+    gap: 4px;
+    padding: 22px 18px 20px;
+    border-radius: 14px;
+    background: var(--papier);
+  }
+
+  .icone-etat svg { display: block; width: clamp(132px, 38vw, 178px); height: auto; overflow: visible; }
+
+  .etat-libelle {
+    margin: 6px 0 0;
+    font-size: clamp(2rem, 5vw + .6rem, 3.1rem);
+    font-weight: 800;
+    font-stretch: 118%;
+    letter-spacing: -.025em;
+    line-height: 1.02;
+    transition: color .6s ease;
+  }
+  .carte-etat[data-etat="attente"] .etat-libelle {
+    font-size: clamp(1.35rem, 2vw + .8rem, 1.8rem);
+    font-stretch: 105%;
+    color: var(--encre-douce);
+  }
+  .carte-etat[data-etat="courrier"] .etat-libelle { color: var(--rouge); }
+  .etat-sous-titre { margin: 4px 0 0; color: var(--encre-douce); font-size: 1.02rem; }
+
+  .etat-detection {
+    margin: 14px 0 0;
+    padding: 8px 14px;
+    border-radius: 10px;
+    background: var(--papier-gris);
+    font-size: .93rem;
+    color: var(--encre-douce);
+  }
+  .etat-detection strong { color: var(--encre); font-weight: 650; }
+  #derniere-detection-relative { white-space: nowrap; }
+
+  /* Tampon de la poste, dans le coin de l'enveloppe : heure de la dernière arrivée de courrier */
+  .tampon {
+    display: none;
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 92px;
+    color: var(--rouge);
+    opacity: .92;
+    transform: rotate(-9deg);
+  }
+  .carte-etat[data-etat="courrier"] .tampon { display: block; }
+  .tampon svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .tampon text { font-family: var(--police); fill: currentColor; }
+
+  /* Écran large : boîte à gauche, texte aligné à gauche, tampon dans le coin comme sur une enveloppe */
+  @media (min-width: 680px) {
+    .carte-etat-interieur {
+      grid-template-columns: auto 1fr;
+      justify-items: start;
+      align-items: center;
+      column-gap: 36px;
+      text-align: left;
+      padding: 30px 40px 30px 32px;
+    }
+    .icone-etat { grid-row: span 4; }
+    .icone-etat svg { width: 190px; }
+    .etat-libelle { margin-top: 0; padding-right: 150px; }
+    .tampon { top: 18px; right: 22px; width: 156px; }
+  }
+
+  /* Dessin de la boîte aux lettres : parties et couleurs selon l'état de la carte */
+  .bal-corps { fill: var(--gris-boite); transition: fill .6s ease; }
+  .bal-poteau { fill: #6b7a90; }
+  .bal-porte-fermee { fill: rgba(255, 255, 255, .28); transition: opacity .4s ease; }
+  .bal-poignee { fill: rgba(18, 33, 58, .35); transition: opacity .4s ease; }
+  .bal-ouverte { opacity: 0; transition: opacity .45s ease; }
+  .bal-interieur { fill: #1a2638; }
+  .bal-porte-ouverte { fill: #a51c30; }
+  .bal-drapeau-groupe {
+    transform-box: view-box;
+    transform-origin: 159.5px 104px;   /* pivot = pied du mât */
+    transform: rotate(90deg);          /* drapeau baissé : boîte vide */
+    transition: transform .7s cubic-bezier(.34, 1.56, .64, 1);
+  }
+  .bal-drapeau { fill: #7b889c; transition: fill .6s ease; }
+  .bal-mat { fill: #56657d; }
+
+  .carte-etat[data-etat="courrier"] .bal-corps { fill: var(--rouge); }
+  .carte-etat[data-etat="courrier"] .bal-porte-fermee,
+  .carte-etat[data-etat="courrier"] .bal-poignee { opacity: 0; }
+  .carte-etat[data-etat="courrier"] .bal-ouverte { opacity: 1; }
+  .carte-etat[data-etat="courrier"] .bal-drapeau-groupe { transform: rotate(0deg); }
+  .carte-etat[data-etat="courrier"] .bal-drapeau { fill: var(--bleu); }
+  .carte-etat[data-etat="attente"] .icone-etat svg { opacity: .45; }
+
+  /* ---- Arrivée d'un nouveau courrier : un seul moment animé, bien visible en vidéo ----
+     les bandes défilent, l'enveloppe sort de la boîte, puis le tampon s'abat. */
+  .carte-etat.arrivee::before { animation: defile .9s linear 3; }
+  .carte-etat.arrivee .bal-enveloppe {
+    transform-box: fill-box;
+    transform-origin: center bottom;
+    animation: sortie .7s cubic-bezier(.2, 1.4, .4, 1) .15s both;
+  }
+  .carte-etat.arrivee .tampon { animation: coup-de-tampon .45s cubic-bezier(.3, 1.5, .5, 1) .6s both; }
+  @keyframes defile { to { background-position: 80px 0; } }
+  @keyframes sortie {
+    from { transform: translateY(26px) scale(.85); }
+    to   { transform: translateY(0) scale(1); }
+  }
+  @keyframes coup-de-tampon {
+    from { opacity: 0; transform: rotate(-24deg) scale(1.7); }
+    to   { opacity: 1; transform: rotate(-9deg) scale(1); }
+  }
+
+  /* -------------------- Capteurs en direct -------------------- */
+  .capteurs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+  .capteurs .carte { margin-bottom: 0; }
+  .capteur-entete { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+  .capteur-entete svg { width: 20px; height: 20px; flex: none; color: var(--bleu); }
+  .capteur-entete h2 { margin: 0; }
+  .capteur-valeur {
+    margin: 6px 0 10px;
+    font-size: clamp(1.9rem, 2vw + 1.2rem, 2.5rem);
+    font-weight: 750;
+    font-stretch: 112%;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.02em;
+    line-height: 1.1;
+  }
+  .unite { font-size: 1rem; font-weight: 600; font-stretch: 100%; color: var(--encre-douce); }
+  .maj-flash { animation: flash .8s ease; }
+  @keyframes flash { from { color: var(--bleu); } }
+
+  .jauge {
+    position: relative;
+    height: 12px;
+    border-radius: 999px;
+    background: var(--trait);
+    overflow: hidden;
+  }
+  /* Graduations tous les 10 % */
+  .jauge::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 1px), rgba(255, 255, 255, .7) calc(10% - 1px) 10%);
+    pointer-events: none;
+  }
+  .jauge-remplissage {
+    height: 100%;
+    width: 0;
+    border-radius: inherit;
+    transition: width .6s ease;
+  }
+  #distance-barre { background: var(--bleu); }
+  #luminosite-barre { background: #d98a00; }
+  .graduations {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 5px;
+    font-size: .78rem;
+    color: var(--encre-douce);
+    font-variant-numeric: tabular-nums;
+  }
+  .capteur-maj { margin: 10px 0 0; font-size: .82rem; color: var(--encre-douce); }
+
+  /* -------------------- Commandes à distance -------------------- */
+  .boutons { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .bouton {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 54px;               /* grande zone tactile pour le téléphone */
+    padding: 12px 16px;
+    border: 2px solid transparent;
+    border-radius: 12px;
+    font: inherit;
+    font-size: 1rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform .1s ease, background-color .2s ease, border-color .2s ease, opacity .2s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .bouton svg { width: 20px; height: 20px; flex: none; }
+  .bouton:active:not(:disabled) { transform: scale(.97); }
+  .bouton:focus-visible { outline: 3px solid var(--bleu); outline-offset: 2px; }
+  .bouton:disabled { opacity: .45; cursor: not-allowed; }
+  .bouton-principal { background: var(--nuit); color: #fff; }
+  .bouton-principal:hover:not(:disabled) { background: var(--nuit-clair); }
+  .bouton-alerte { background: #fff; color: var(--rouge); border-color: var(--rouge); }
+  .bouton-alerte:hover:not(:disabled) { background: #fff0f1; }
+  .bouton-secondaire { background: var(--papier-gris); color: var(--encre); border-color: var(--trait); }
+  .bouton-secondaire:hover:not(:disabled) { background: #e7ecf3; }
+  /* Quand du courrier attend, le bouton « J'ai relevé le courrier » est souligné de bandes « Par avion » */
+  body[data-courrier="oui"] .bouton[data-action="reset"]:not(:disabled) {
+    box-shadow: 0 5px 0 -1px var(--papier), 0 7px 0 0 var(--rouge), 0 9px 0 0 var(--bleu);
+  }
+  /* Indicateur de chargement pendant l'envoi d'une commande */
+  .bouton.envoi .bouton-icone { display: none; }
+  .bouton .rouet { display: none; width: 18px; height: 18px; border: 2.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: tourne .7s linear infinite; }
+  .bouton.envoi .rouet { display: inline-block; }
+  @keyframes tourne { to { transform: rotate(360deg); } }
+  .aide-commandes { margin: 12px 0 0; font-size: .85rem; color: var(--encre-douce); }
+
+  /* -------------------- Historique des événements -------------------- */
+  .historique-entete { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .historique-entete h2 { margin: 0; }
+  .compteur {
+    padding: 1px 9px;
+    border-radius: 999px;
+    background: var(--papier-gris);
+    font-size: .8rem;
+    font-weight: 700;
+    color: var(--encre-douce);
+    font-variant-numeric: tabular-nums;
+  }
+  .lien {
+    margin-left: auto;
+    min-height: 40px;
+    padding: 6px 12px;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    font: inherit;
+    font-size: .9rem;
+    font-weight: 650;
+    color: var(--bleu);
+    cursor: pointer;
+  }
+  .lien:hover { background: #edf2fb; }
+  .lien:focus-visible { outline: 3px solid var(--bleu); outline-offset: 1px; }
+
+  /* Liste défilante en frise chronologique (le plus récent en haut) */
+  .historique {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 360px;
+    overflow-y: auto;
+    overflow-anchor: none;  /* la position de lecture est gérée par le script */
+  }
+  .historique li {
+    position: relative;
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr) auto;
+    gap: 0 12px;
+    padding: 9px 4px 9px 2px;
+  }
+  /* trait vertical qui relie les pastilles */
+  .historique li::before {
+    content: "";
+    position: absolute;
+    left: 8px;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--trait);
+  }
+  .historique li:first-child::before { top: 16px; }
+  .historique li:last-child::before { bottom: calc(100% - 16px); }
+  .historique li.nouveau { animation: apparition .35s ease; }
+  @keyframes apparition { from { opacity: 0; } }
+  .historique .vide { display: block; padding: 18px 6px; text-align: center; color: var(--encre-douce); }
+  .historique .vide::before { display: none; }
+
+  .pastille {
+    position: relative;
+    z-index: 1;
+    width: 14px;
+    height: 14px;
+    margin-top: 4px;
+    border-radius: 50%;
+    border: 3px solid var(--papier);
+    background: var(--gris-boite);
+  }
+  .histo-titre { font-weight: 650; overflow-wrap: anywhere; }
+  .histo-nombre {
+    margin-left: 6px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: var(--papier-gris);
+    font-size: .75rem;
+    font-weight: 700;
+    color: var(--encre-douce);
+    white-space: nowrap;
+  }
+  .histo-detail { grid-column: 2; font-size: .86rem; color: var(--encre-douce); overflow-wrap: anywhere; }
+  .histo-heure {
+    grid-column: 3;
+    grid-row: 1;
+    padding-top: 1px;
+    font-size: .8rem;
+    color: var(--encre-douce);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  /* Couleur de la pastille selon le type d'événement */
+  .type-courrier .pastille { background: var(--rouge); }
+  .type-courrier .histo-titre { color: var(--rouge); }
+  .type-vide .pastille { background: var(--vert); }
+  .type-mesure .pastille { background: var(--gris-boite); }
+  .type-commande .pastille { background: var(--bleu); }
+  .type-systeme .pastille { background: var(--encre-douce); }
+  .type-erreur .pastille { background: var(--orange); }
+
+  /* ------------------------- Notifications (toasts) ------------------------- */
+  .toasts {
+    position: fixed;
+    left: 50%;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(92vw, 420px);
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .toast {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: var(--nuit-clair);
+    color: #fff;
+    font-weight: 600;
+    font-size: .95rem;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .35);
+    border-left: 5px solid var(--vert);
+    opacity: 0;
+    transform: translateY(12px);
+    transition: opacity .25s ease, transform .25s ease;
+  }
+  .toast.visible { opacity: 1; transform: none; }
+  .toast svg { width: 20px; height: 20px; flex: none; }
+  .toast-succes svg { color: #4fd28f; }
+  .toast-attention { border-left-color: var(--orange); }
+  .toast-attention svg { color: #f5a54a; }
+  .toast-erreur { border-left-color: #ef4b5f; }
+  .toast-erreur svg { color: #ff8a97; }
+
+  /* ------------------------------ Pied de page ------------------------------ */
+  .pied {
+    margin-top: 10px;
+    text-align: center;
+    font-size: .8rem;
+    color: rgba(255, 255, 255, .7);
+    overflow-wrap: anywhere;
+  }
+  .pied code {
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, .08);
+    color: rgba(255, 255, 255, .9);
+  }
+
+  /* ----------------------------- Adaptation écran ----------------------------- */
+  @media (min-width: 760px) {
+    .boutons { grid-template-columns: repeat(3, 1fr); }
+  }
+  /* Téléphone : les deux capteurs restent côte à côte ; on ne les empile que sur très petit écran */
+  @media (max-width: 420px) {
+    .carte { padding: 16px; }
+    .capteurs { gap: 12px; }
+    .capteur-entete h2 { font-size: .9rem; }
+    .capteur-valeur { font-size: 1.75rem; }
+    .carte-etat-interieur { padding: 18px 14px 16px; }
+  }
+  @media (max-width: 360px) {
+    .tampon { top: 6px; right: 4px; width: 80px; }
+  }
+  @media (max-width: 330px) {
+    .capteurs { grid-template-columns: 1fr; }
+  }
+  /* Respecte le réglage « réduire les animations » du téléphone / de l'ordinateur */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="conteneur">
+
+  <!-- ============================ EN-TÊTE ============================ -->
+  <header class="entete">
+    <div class="entete-titre">
+      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+        <rect width="48" height="48" rx="12" fill="rgba(255,255,255,.09)"/>
+        <rect x="22" y="30" width="5" height="12" rx="1.5" fill="#9aa6b8"/>
+        <path d="M10 31V20a10 10 0 0 1 20 0v11z" fill="#fff"/>
+        <path d="M14 30V21a6 6 0 0 1 12 0v9z" fill="#dde4ee"/>
+        <rect x="30" y="13" width="2.5" height="14" rx="1" fill="#9aa6b8"/>
+        <rect x="32.5" y="13" width="8" height="6" rx="1" fill="#c8233a"/>
+      </svg>
+      <h1>Ma Boîte aux Lettres Connectée</h1>
+    </div>
+    <div class="statut-connexion" id="statut-connexion" data-statut="connexion" role="status">
+      <span class="point" aria-hidden="true"></span>
+      <span id="statut-texte">Connexion…</span>
+    </div>
+  </header>
+
+  <!-- Bandeau d'erreur : caché tant que tout va bien -->
+  <div class="bandeau-erreur" id="bandeau-erreur" role="alert" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>
+    </svg>
+    <div>
+      <strong id="bandeau-titre"></strong>
+      <p id="bandeau-detail"></p>
+    </div>
+  </div>
+
+  <main>
+    <!-- ====================== CARTE PRINCIPALE D'ÉTAT ====================== -->
+    <section class="carte-etat" id="carte-etat" data-etat="attente" aria-label="État de la boîte aux lettres">
+      <div class="carte-etat-interieur">
+        <div class="icone-etat" aria-hidden="true">
+          <!-- Boîte aux lettres vue de face. Le CSS affiche la version « fermée / grise »
+               ou « ouverte avec enveloppe / rouge » selon data-etat sur la carte. -->
+          <svg viewBox="0 0 200 200">
+            <defs>
+              <!-- liseré rayé des enveloppes « Par avion » -->
+              <pattern id="motif-par-avion" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="4" height="12" fill="#c8233a"/>
+                <rect x="6" width="4" height="12" fill="#1f4fa8"/>
+              </pattern>
+            </defs>
+            <ellipse cx="100" cy="190" rx="48" ry="6" fill="rgba(18,33,58,.1)"/>
+            <rect class="bal-poteau" x="90" y="126" width="20" height="64" rx="4"/>
+            <!-- drapeau (baissé = vide, levé = courrier) -->
+            <g class="bal-drapeau-groupe">
+              <rect class="bal-mat" x="157" y="68" width="5" height="38" rx="2"/>
+              <rect class="bal-drapeau" x="162" y="68" width="24" height="15" rx="2"/>
+            </g>
+            <!-- corps de la boîte -->
+            <path class="bal-corps" d="M44 126V86a56 56 0 0 1 112 0v40q0 6-6 6H50q-6 0-6-6z"/>
+            <!-- porte fermée -->
+            <path class="bal-porte-fermee" d="M58 124V88a42 42 0 0 1 84 0v36z"/>
+            <rect class="bal-poignee" x="90" y="52" width="20" height="7" rx="3.5"/>
+            <!-- porte ouverte : intérieur sombre + enveloppe « Par avion » + porte rabattue -->
+            <g class="bal-ouverte">
+              <path class="bal-interieur" d="M58 124V88a42 42 0 0 1 84 0v36z"/>
+              <g class="bal-enveloppe">
+                <rect x="67" y="71" width="66" height="46" rx="4" fill="url(#motif-par-avion)"/>
+                <rect x="71" y="75" width="58" height="38" rx="2" fill="#fff"/>
+                <path d="M72 77l28 20 28-20" fill="none" stroke="#c5cdd9" stroke-width="2.5" stroke-linejoin="round"/>
+                <rect x="115" y="80" width="10" height="12" rx="1.5" fill="#1f4fa8"/>
+              </g>
+              <path class="bal-porte-ouverte" d="M56 132h88l8 20H48z"/>
+            </g>
+          </svg>
+        </div>
+
+        <p class="etat-libelle" id="etat-libelle" aria-live="polite">En attente des données…</p>
+        <p class="etat-sous-titre" id="etat-sous-titre">La page attend le premier message du Raspberry Pi.</p>
+        <p class="etat-detection">
+          Dernière détection de courrier :
+          <strong id="derniere-detection">aucune pour le moment</strong>
+          <span id="derniere-detection-relative"></span>
+        </p>
+
+        <!-- Tampon de la poste (décoratif : la même information est écrite juste au-dessus) -->
+        <div class="tampon" aria-hidden="true">
+          <svg viewBox="0 0 200 120">
+            <!-- texte écrit le long d'un demi-cercle de rayon 44, entre les deux anneaux -->
+            <defs><path id="arc-tampon" d="M16 60a44 44 0 0 1 88 0"/></defs>
+            <circle cx="60" cy="60" r="56" fill="none" stroke="currentColor" stroke-width="3"/>
+            <circle cx="60" cy="60" r="40" fill="none" stroke="currentColor" stroke-width="1.5"/>
+            <text font-size="10" font-weight="700" letter-spacing="1"><textPath href="#arc-tampon" startOffset="50%" text-anchor="middle">BOÎTE AUX LETTRES</textPath></text>
+            <text id="tampon-heure" x="60" y="67" text-anchor="middle" font-size="22" font-weight="800">--:--</text>
+            <text id="tampon-jour" x="60" y="83" text-anchor="middle" font-size="9" font-weight="700" letter-spacing=".4">--</text>
+            <!-- traits ondulés d'oblitération -->
+            <g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+              <path d="M122 38q9-8 18 0t18 0t18 0t18 0"/>
+              <path d="M122 52q9-8 18 0t18 0t18 0t18 0"/>
+              <path d="M122 66q9-8 18 0t18 0t18 0t18 0"/>
+              <path d="M122 80q9-8 18 0t18 0t18 0t18 0"/>
+            </g>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================= CAPTEURS EN DIRECT ========================= -->
+    <section class="capteurs" aria-label="Capteurs en direct">
+      <article class="carte">
+        <div class="capteur-entete">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M3 12h4M17 12h4M7 8a6 6 0 0 0 0 8M17 8a6 6 0 0 1 0 8M10 10.5a2.5 2.5 0 0 0 0 3M14 10.5a2.5 2.5 0 0 1 0 3"/>
+          </svg>
+          <h2>Distance</h2>
+        </div>
+        <p class="capteur-valeur"><span id="distance-valeur">—</span> <span class="unite">cm</span></p>
+        <div class="jauge" id="distance-jauge" role="meter" aria-label="Distance mesurée par l'ultrason" aria-valuemin="0" aria-valuenow="0">
+          <div class="jauge-remplissage" id="distance-barre"></div>
+        </div>
+        <div class="graduations"><span>0</span><span id="distance-max"></span></div>
+        <p class="capteur-maj" id="distance-maj" data-texte="Mesurée par l'ultrason">En attente de la première mesure</p>
+      </article>
+
+      <article class="carte">
+        <div class="capteur-entete">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+          </svg>
+          <h2>Luminosité</h2>
+        </div>
+        <p class="capteur-valeur"><span id="luminosite-valeur">—</span> <span class="unite" id="luminosite-unite"></span></p>
+        <div class="jauge" id="luminosite-jauge" role="meter" aria-label="Niveau de luminosité" aria-valuemin="0" aria-valuenow="0">
+          <div class="jauge-remplissage" id="luminosite-barre"></div>
+        </div>
+        <div class="graduations"><span>0</span><span id="luminosite-max"></span></div>
+        <p class="capteur-maj" id="luminosite-maj" data-texte="Mesurée">En attente de la première mesure</p>
+      </article>
+    </section>
+
+    <!-- ======================== COMMANDES À DISTANCE ======================== -->
+    <section class="carte" aria-label="Commandes à distance">
+      <h2>Commandes à distance</h2>
+      <div class="boutons">
+        <!-- data-action = valeur envoyée dans {"action": "..."} ; data-libelle = texte des notifications -->
+        <button type="button" class="bouton bouton-principal" data-action="reset" data-libelle="J'ai relevé le courrier" disabled>
+          <svg class="bouton-icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          <span class="rouet" aria-hidden="true"></span>
+          J'ai relevé le courrier
+        </button>
+        <button type="button" class="bouton bouton-alerte" data-action="silence_buzzer" data-libelle="Couper l'alarme" disabled>
+          <svg class="bouton-icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.7 21a2 2 0 0 1-3.4 0M18.6 13A17.9 17.9 0 0 1 18 8M6.3 6.3A5.9 5.9 0 0 0 6 8c0 7-3 9-3 9h14M18 8a6 6 0 0 0-9.3-5M2 2l20 20"/></svg>
+          <span class="rouet" aria-hidden="true"></span>
+          Couper l'alarme
+        </button>
+        <button type="button" class="bouton bouton-secondaire" data-action="test" data-libelle="Tester le système" disabled>
+          <svg class="bouton-icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg>
+          <span class="rouet" aria-hidden="true"></span>
+          Tester le système
+        </button>
+      </div>
+      <p class="aide-commandes" id="aide-commandes">Connexion au broker en cours…</p>
+    </section>
+
+    <!-- ======================= HISTORIQUE DES ÉVÉNEMENTS ======================= -->
+    <section class="carte" aria-label="Historique des événements">
+      <div class="historique-entete">
+        <h2>Historique des événements</h2>
+        <span class="compteur" id="historique-compteur">0</span>
+        <button type="button" class="lien" id="bouton-vider">Vider</button>
+      </div>
+      <ol class="historique" id="historique">
+        <li class="vide">Aucun événement pour le moment.</li>
+      </ol>
+    </section>
+  </main>
+
+  <footer class="pied">
+    Broker <code id="broker-adresse"></code>, écoute <code id="topic-etat"></code>, commandes <code id="topic-commande"></code>
+  </footer>
+</div>
+
+<!-- Zone des notifications (toasts) -->
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<!-- Librairie mqtt.js (client MQTT pour navigateur) chargée depuis un CDN.
+     La version est figée (5.17.0) pour que la page ne casse pas lors d'une mise à jour ;
+     « integrity » garantit que le fichier téléchargé n'a pas été modifié. -->
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.17.0/dist/mqtt.min.js"
+        integrity="sha384-lZUG9jmSBWAyKNozVczkWRUdfxVgKyhOKY1Do0G71s6q+DxHIsq+JAHZNGb9nFoO"
+        crossorigin="anonymous"></script>
+
+<script>
+"use strict";
+
+// =====================================================================
+// 1. CONFIGURATION — à adapter à votre installation
+// =====================================================================
+
+// Adresse du broker MQTT, en WebSocket.
+//  - "auto" : le broker est sur la machine qui sert cette page. C'est le cas quand le
+//    Raspberry sert la page (python3 -m http.server) : rien d'autre à régler.
+//    Si la page est ouverte comme un fichier local, "auto" essaie ws://raspberrypi.local:9001.
+//  - Adresse fixe du Raspberry sur le réseau local : "ws://192.168.1.42:9001"
+//    (l'IP du Pi s'affiche avec la commande `hostname -I`)
+//  - Broker dans le cloud, obligatoire si la page est hébergée en https (Railway…) :
+//    "wss://adresse-du-broker:8884/mqtt". En https, le navigateur interdit "ws://".
+const BROKER_URL = "auto";
+const PORT_WEBSOCKET = 9001; // port WebSocket de Mosquitto, utilisé par "auto"
+
+// Topics MQTT (doivent être identiques à ceux du programme du Raspberry Pi)
+const TOPIC_ETAT = "boiteauxlettres/etat";         // le Pi publie ici, la page écoute
+const TOPIC_COMMANDE = "boiteauxlettres/commande"; // la page publie ici, le Pi écoute
+
+// Identifiants du broker (laisser vide si Mosquitto accepte les connexions anonymes).
+// Attention : ils sont lisibles par toute personne qui ouvre cette page.
+const MQTT_UTILISATEUR = "";
+const MQTT_MOT_DE_PASSE = "";
+
+// Échelles des jauges
+const DISTANCE_MAX_CM = 50;    // distance qui remplit entièrement la jauge
+const LUMINOSITE_MAX = 100;    // valeur maximale envoyée par le capteur de lumière
+const LUMINOSITE_UNITE = "%";  // unité affichée à côté de la luminosité
+
+// Divers
+const HISTORIQUE_MAX = 50;          // nombre de lignes gardées dans l'historique
+const DELAI_RECONNEXION_MS = 4000;  // délai entre deux tentatives de reconnexion
+const DELAI_CONFIRMATION_MS = 5000; // au-delà, on prévient que la commande n'est pas encore confirmée
+const KEEPALIVE_S = 10;             // une coupure silencieuse (Pi débranché) est détectée en ~15 s
+
+
+// =====================================================================
+// 2. ÉTAT DE L'APPLICATION (gardé en mémoire dans le navigateur)
+// =====================================================================
+const etat = {
+  client: null,             // client MQTT
+  connecte: false,          // connecté au broker en ce moment ?
+  dejaConnecte: false,      // a-t-on réussi à se connecter au moins une fois ?
+  bloqueHttps: false,       // page en https avec un broker en ws:// (bloqué par le navigateur)
+  refusBroker: false,       // le broker a refusé la connexion (identifiants) : mqtt.js ne retente plus
+  courrier: null,           // null = inconnu, true = courrier présent, false = boîte vide
+  derniereDetection: null,  // Date de la dernière arrivée de courrier
+  dernierMessage: null,     // texte du dernier message d'état reçu (anti-doublon)
+  historique: [],           // événements, du plus récent au plus ancien
+};
+
+// Raccourci pour récupérer un élément HTML par son id
+const $ = (id) => document.getElementById(id);
+
+// Adresse réellement utilisée (traduit "auto" selon la façon dont la page est ouverte)
+function calculerAdresseBroker() {
+  if (BROKER_URL !== "auto") return BROKER_URL;
+  if (location.protocol === "http:" || location.protocol === "https:") {
+    const schema = location.protocol === "https:" ? "wss" : "ws";
+    return `${schema}://${location.hostname}:${PORT_WEBSOCKET}`;
+  }
+  return `ws://raspberrypi.local:${PORT_WEBSOCKET}`; // page ouverte comme fichier local
+}
+const ADRESSE_BROKER = calculerAdresseBroker();
+
+
+// =====================================================================
+// 3. OUTILS : lecture des données et mise en forme des dates
+// =====================================================================
+
+// Le Raspberry envoie un booléen, mais on accepte aussi "true", 1, "1"…
+function lireBooleen(valeur) {
+  if (valeur === true || valeur === 1 || valeur === "1" || valeur === "true") return true;
+  if (valeur === false || valeur === 0 || valeur === "0" || valeur === "false") return false;
+  return null; // valeur absente ou incompréhensible
+}
+
+// Renvoie un nombre, ou null si la valeur n'en est pas un
+function lireNombre(valeur) {
+  if (valeur === null || valeur === undefined || valeur === "") return null;
+  const n = Number(valeur);
+  return Number.isFinite(n) ? n : null;
+}
+
+// "2026-12-04T15:42:03" (sans fuseau) est lu comme l'heure locale du navigateur :
+// réglez le fuseau horaire du Pi (sudo timedatectl set-timezone Europe/Brussels).
+function lireDate(valeur) {
+  if (typeof valeur !== "string") return null;
+  const d = new Date(valeur);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+// Au plus une décimale, avec la virgule française : 8 → "8", 8.46 → "8,5"
+function arrondir(n) {
+  return String(Math.round(n * 10) / 10).replace(".", ",");
+}
+
+const formatHeureSecondes = new Intl.DateTimeFormat("fr-FR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const formatJour = new Intl.DateTimeFormat("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+const formatJourCourt = new Intl.DateTimeFormat("fr-FR", { day: "2-digit", month: "2-digit" });
+const formatJourTampon = new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "short", year: "numeric" });
+
+const deuxChiffres = (n) => String(n).padStart(2, "0");
+
+function memeJour(a, b) {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+// Heure à la française : "9h05", "15h42"
+function heureCourte(date) {
+  return `${date.getHours()}h${deuxChiffres(date.getMinutes())}`;
+}
+
+// Date lisible : "Aujourd'hui à 15h42", "Hier à 9h05", "Jeudi 4 décembre à 15h42"
+function formaterDateLisible(date) {
+  const maintenant = new Date();
+  const hier = new Date(maintenant);
+  hier.setDate(hier.getDate() - 1);
+  if (memeJour(date, maintenant)) return `Aujourd'hui à ${heureCourte(date)}`;
+  if (memeJour(date, hier)) return `Hier à ${heureCourte(date)}`;
+  const jour = formatJour.format(date);
+  return `${jour.charAt(0).toUpperCase()}${jour.slice(1)} à ${heureCourte(date)}`;
+}
+
+// Durée écoulée : "à l'instant", "il y a 3 min", "il y a 2 h", "il y a 4 jours"
+function formaterRelatif(date) {
+  const secondes = Math.round((Date.now() - date.getTime()) / 1000);
+  if (secondes < -120) return "";          // horloge du Raspberry en avance : on n'affiche rien
+  if (secondes < 45) return "à l'instant";
+  const minutes = Math.round(secondes / 60);
+  if (minutes < 60) return `il y a ${minutes} min`;
+  const heures = Math.round(minutes / 60);
+  if (heures < 24) return `il y a ${heures} h`;
+  const jours = Math.round(heures / 24);
+  return `il y a ${jours} jour${jours > 1 ? "s" : ""}`;
+}
+
+// Heure pour l'historique : "15:42:03" aujourd'hui, "04/12 15:42:03" les autres jours
+function formaterHeureHistorique(date) {
+  const heure = formatHeureSecondes.format(date);
+  return memeJour(date, new Date()) ? heure : `${formatJourCourt.format(date)} ${heure}`;
+}
+
+
+// =====================================================================
+// 4. AFFICHAGE : connexion, carte d'état, capteurs, historique, toasts
+// =====================================================================
+
+// statut : "connexion" (orange), "connecte" (vert) ou "deconnecte" (rouge)
+function definirStatutConnexion(statut) {
+  const textes = { connexion: "Connexion…", connecte: "Connecté", deconnecte: "Déconnecté" };
+  $("statut-connexion").dataset.statut = statut;
+  $("statut-texte").textContent = textes[statut];
+  mettreAJourBoutons();
+}
+
+function afficherErreur(titre, detail) {
+  $("bandeau-titre").textContent = titre;
+  $("bandeau-detail").textContent = detail;
+  $("bandeau-erreur").hidden = false;
+}
+
+function masquerErreur() {
+  $("bandeau-erreur").hidden = true;
+}
+
+// Met à jour la grande carte d'état. « animer » = un nouveau courrier vient d'arriver.
+let minuteurArrivee = null;
+function mettreAJourCarteEtat(animer) {
+  const carte = $("carte-etat");
+  const courrier = etat.courrier === true;
+
+  carte.dataset.etat = courrier ? "courrier" : "vide";
+  document.body.dataset.courrier = courrier ? "oui" : "non";
+  //   = espace insécable : le « ! » ne part jamais seul à la ligne
+  $("etat-libelle").textContent = courrier ? "Courrier reçu !" : "Boîte vide";
+  $("etat-sous-titre").textContent = courrier
+    ? "Du courrier vous attend dans la boîte."
+    : "Aucun courrier pour le moment.";
+  mettreAJourDerniereDetection();
+
+  if (animer) {
+    // On retire puis remet la classe pour rejouer l'animation à chaque nouveau courrier
+    clearTimeout(minuteurArrivee);
+    carte.classList.remove("arrivee");
+    void carte.offsetWidth; // force le navigateur à prendre en compte le retrait
+    carte.classList.add("arrivee");
+    minuteurArrivee = setTimeout(() => carte.classList.remove("arrivee"), 3000);
+  }
+}
+
+// Texte « Dernière détection » + tampon de la poste
+function mettreAJourDerniereDetection() {
+  const d = etat.derniereDetection;
+  $("derniere-detection").textContent = d ? formaterDateLisible(d) : "aucune pour le moment";
+  const relatif = d ? formaterRelatif(d) : "";
+  $("derniere-detection-relative").textContent = relatif ? `(${relatif})` : "";
+  if (d) {
+    $("tampon-heure").textContent = `${deuxChiffres(d.getHours())}:${deuxChiffres(d.getMinutes())}`;
+    $("tampon-jour").textContent = formatJourTampon.format(d).toUpperCase();
+  }
+}
+
+// Met à jour une jauge (valeur numérique + barre + texte d'accessibilité).
+// La barre est bornée entre 0 et max, mais le chiffre affiché reste la vraie mesure.
+function mettreAJourJauge(prefixe, valeur, max, unite, date) {
+  const elValeur = $(`${prefixe}-valeur`);
+  const jauge = $(`${prefixe}-jauge`);
+  const pourcentage = Math.min(100, Math.max(0, (valeur / max) * 100));
+
+  elValeur.textContent = arrondir(valeur);
+  $(`${prefixe}-barre`).style.width = `${pourcentage}%`;
+  jauge.setAttribute("aria-valuenow", String(Math.min(max, Math.max(0, valeur))));
+  jauge.setAttribute("aria-valuetext", `${arrondir(valeur)} ${unite}`);
+  const ligneMaj = $(`${prefixe}-maj`);
+  ligneMaj.textContent = `${ligneMaj.dataset.texte} à ${formatHeureSecondes.format(date)}`;
+
+  // petit flash bleu sur le chiffre pour montrer qu'il vient d'être mis à jour
+  elValeur.classList.remove("maj-flash");
+  void elValeur.offsetWidth;
+  elValeur.classList.add("maj-flash");
+}
+
+// ---------------------------------------------------------------------
+// Historique (en mémoire uniquement : il repart de zéro au rechargement)
+// Types : courrier | vide | mesure | commande | systeme | erreur
+// ---------------------------------------------------------------------
+
+// Remplit une ligne <li> avec le contenu d'un événement.
+// textContent (jamais innerHTML) : le contenu d'un message ne peut pas injecter de code.
+function remplirLigne(evt) {
+  const li = evt.li;
+  li.className = `type-${evt.type}`;
+  li.replaceChildren();
+
+  const pastille = document.createElement("span");
+  pastille.className = "pastille";
+  pastille.setAttribute("aria-hidden", "true");
+
+  const titre = document.createElement("span");
+  titre.className = "histo-titre";
+  titre.textContent = evt.titre;
+  if (evt.nombre > 1) {
+    const nombre = document.createElement("span");
+    nombre.className = "histo-nombre";
+    nombre.textContent = `${evt.nombre} messages`;
+    titre.append(nombre);
+  }
+
+  const heure = document.createElement("time");
+  heure.className = "histo-heure";
+  heure.dateTime = evt.date.toISOString();
+  heure.textContent = formaterHeureHistorique(evt.date);
+
+  li.append(pastille, titre, heure);
+  if (evt.detail) {
+    const detail = document.createElement("span");
+    detail.className = "histo-detail";
+    detail.textContent = evt.detail;
+    li.append(detail);
+  }
+}
+
+// Ajoute un événement en tête de liste, sans faire sauter la lecture de l'utilisateur
+function ajouterHistorique(type, titre, detail, date, cle) {
+  const evt = { type, titre, detail: detail || "", date: date || new Date(), cle: cle || null, nombre: 1 };
+  evt.li = document.createElement("li");
+  remplirLigne(evt);
+  evt.li.classList.add("nouveau");
+  etat.historique.unshift(evt);
+
+  const liste = $("historique");
+  const avant = liste.scrollTop;
+  liste.querySelector(".vide")?.remove(); // retire « Aucun événement pour le moment. »
+  liste.prepend(evt.li);
+  // Si l'utilisateur lisait plus bas, on décale pour que la ligne qu'il regardait ne bouge pas
+  if (avant > 4) liste.scrollTop = avant + evt.li.getBoundingClientRect().height;
+
+  // Trop de lignes : on retire d'abord la plus ancienne ligne de simple mesure,
+  // pour garder la trace des détections, commandes et erreurs
+  if (etat.historique.length > HISTORIQUE_MAX) {
+    let i = etat.historique.length - 1;
+    while (i > 0 && etat.historique[i].type !== "mesure") i--;
+    if (i === 0) i = etat.historique.length - 1;
+    const retire = etat.historique.splice(i, 1)[0];
+    retire.li.remove();
+  }
+  $("historique-compteur").textContent = String(etat.historique.length);
+}
+
+// Message de routine (même état que le précédent) : on met à jour la dernière ligne
+// au lieu d'en ajouter une, sinon une publication toutes les 2 s noierait les détections.
+function noterMesure(titre, detail, date, cle) {
+  const dernier = etat.historique[0];
+  if (dernier && dernier.type === "mesure" && dernier.cle === cle) {
+    dernier.nombre += 1;
+    dernier.detail = detail;
+    dernier.date = date;
+    remplirLigne(dernier);
+    return;
+  }
+  ajouterHistorique("mesure", titre, detail, date, cle);
+}
+
+function viderHistorique() {
+  etat.historique = [];
+  const li = document.createElement("li");
+  li.className = "vide";
+  li.textContent = "Aucun événement pour le moment.";
+  $("historique").replaceChildren(li);
+  $("historique-compteur").textContent = "0";
+}
+
+// Petite notification temporaire en bas de l'écran. type : "succes", "attention" ou "erreur"
+function afficherToast(message, type = "succes") {
+  const zone = $("toasts");
+  while (zone.children.length >= 3) zone.firstElementChild.remove(); // 3 notifications maximum
+
+  const toast = document.createElement("div");
+  toast.className = `toast toast-${type}`;
+  toast.setAttribute("role", type === "succes" ? "status" : "alert");
+  const icone = type === "succes"
+    ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>'
+    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5h.01"/></svg>';
+  toast.innerHTML = icone; // icône fixe, définie ci-dessus (aucune donnée extérieure)
+  const texte = document.createElement("span");
+  texte.textContent = message;
+  toast.append(texte);
+  zone.append(toast);
+
+  requestAnimationFrame(() => toast.classList.add("visible"));
+  setTimeout(() => {
+    toast.classList.remove("visible");
+    setTimeout(() => toast.remove(), 400); // laisse le temps au fondu de sortie
+  }, type === "succes" ? 3200 : 5500);
+}
+
+// Active les boutons de commande seulement quand on est connecté au broker.
+// Un bouton dont la commande attend encore sa confirmation reste désactivé.
+function mettreAJourBoutons() {
+  document.querySelectorAll("[data-action]").forEach((bouton) => {
+    if (!bouton.classList.contains("envoi")) bouton.disabled = !etat.connecte;
+  });
+  $("aide-commandes").textContent = etat.connecte
+    ? "Chaque commande est transmise au Raspberry Pi via le broker MQTT."
+    : "Commandes indisponibles : la page n'est pas connectée au broker.";
+}
+
+
+// =====================================================================
+// 5. RÉCEPTION D'UN MESSAGE DU RASPBERRY PI (topic boiteauxlettres/etat)
+// =====================================================================
+function traiterMessageEtat(texte) {
+  // 1) Lecture du JSON
+  let donnees;
+  try {
+    donnees = JSON.parse(texte);
+  } catch (erreur) {
+    console.warn("Message ignoré (JSON invalide) :", texte);
+    ajouterHistorique("erreur", "Message illisible ignoré", texte.slice(0, 80));
+    return;
+  }
+  if (!donnees || typeof donnees !== "object" || Array.isArray(donnees)) {
+    ajouterHistorique("erreur", "Message inattendu ignoré", texte.slice(0, 80));
+    return;
+  }
+
+  // 2) Extraction des valeurs (avec contrôle de type)
+  const courrier = lireBooleen(donnees.courrier);
+  const distance = lireNombre(donnees.distance_cm);
+  const luminosite = lireNombre(donnees.luminosite);
+  // Heure de la mesure envoyée par le Pi ; à défaut, heure de réception
+  const date = lireDate(donnees.timestamp) || new Date();
+
+  // 3) Carte d'état principale
+  const ancienEtat = etat.courrier;
+  const nouveauCourrier = courrier === true && ancienEtat !== true;
+  const courrierReleve = courrier === false && ancienEtat === true;
+  if (courrier !== null) {
+    if (nouveauCourrier) etat.derniereDetection = date;
+    etat.courrier = courrier;
+    mettreAJourCarteEtat(nouveauCourrier);
+  }
+
+  // 4) Capteurs en direct (une mesure absente du message garde sa dernière valeur affichée)
+  if (distance !== null) mettreAJourJauge("distance", distance, DISTANCE_MAX_CM, "cm", date);
+  if (luminosite !== null) mettreAJourJauge("luminosite", luminosite, LUMINOSITE_MAX, LUMINOSITE_UNITE, date);
+
+  // 5) Historique : résumé lisible du message
+  const mesures = [];
+  if (distance !== null) mesures.push(`distance ${arrondir(distance)} cm`);
+  if (luminosite !== null) mesures.push(`luminosité ${arrondir(luminosite)} ${LUMINOSITE_UNITE}`);
+  const resume = mesures.join(", ");
+  const resumeMajuscule = resume ? resume.charAt(0).toUpperCase() + resume.slice(1) : "";
+
+  if (nouveauCourrier) {
+    // Premier message reçu depuis l'ouverture de la page : le courrier était peut-être déjà là
+    const titre = ancienEtat === null ? "Courrier présent dans la boîte" : "Nouveau courrier détecté !";
+    ajouterHistorique("courrier", titre, resumeMajuscule, date);
+  } else if (courrierReleve) {
+    ajouterHistorique("vide", "Courrier relevé : boîte vide", resumeMajuscule, date);
+  } else if (courrier === true) {
+    noterMesure("Courrier toujours présent", resumeMajuscule, date, "courrier");
+  } else if (courrier === false) {
+    noterMesure("Boîte vide", resumeMajuscule, date, "vide");
+  } else {
+    noterMesure("Mesures reçues", resumeMajuscule || "Aucune valeur exploitable", date, "inconnu");
+  }
+}
+
+
+// =====================================================================
+// 6. ENVOI D'UNE COMMANDE (topic boiteauxlettres/commande)
+// =====================================================================
+function envoyerCommande(bouton) {
+  const action = bouton.dataset.action;   // "reset", "silence_buzzer" ou "test"
+  const libelle = bouton.dataset.libelle;
+
+  if (!etat.client || !etat.connecte) {
+    afficherToast("Pas de connexion au broker : commande non envoyée.", "erreur");
+    return;
+  }
+
+  const message = JSON.stringify({ action }); // ex : {"action":"reset"}
+  bouton.disabled = true;
+  bouton.classList.add("envoi");
+
+  // Le broker tarde (connexion instable ?) : on prévient, sans parler d'échec.
+  // mqtt.js garde la commande et la renvoie tout seul au retour de la connexion ;
+  // le bouton reste en attente jusqu'à la vraie réponse, pour éviter un second envoi.
+  let enRetard = false;
+  const minuteur = setTimeout(() => {
+    enRetard = true;
+    afficherToast(`« ${libelle} » n'est pas encore confirmée par le broker. Elle sera renvoyée automatiquement si la connexion a été coupée.`, "attention");
+    ajouterHistorique("erreur", `Commande en attente : ${libelle}`, "Pas encore de confirmation du broker");
+  }, DELAI_CONFIRMATION_MS);
+
+  // QoS 1 : le broker renvoie un accusé de réception, qui déclenche ce rappel (une seule fois)
+  etat.client.publish(TOPIC_COMMANDE, message, { qos: 1 }, (erreur) => {
+    clearTimeout(minuteur);
+    bouton.classList.remove("envoi");
+    mettreAJourBoutons();
+
+    if (erreur) {
+      afficherToast(`Échec de l'envoi de « ${libelle} » : ${erreur.message}`, "erreur");
+      ajouterHistorique("erreur", `Échec de la commande : ${libelle}`, erreur.message);
+    } else {
+      const titre = enRetard ? `Commande finalement transmise : ${libelle}` : `Commande envoyée : ${libelle}`;
+      afficherToast(titre, "succes");
+      ajouterHistorique("commande", titre, message);
+    }
+  });
+}
+
+
+// =====================================================================
+// 7. CONNEXION AU BROKER MQTT
+// =====================================================================
+function connecterBroker() {
+  // La librairie n'a pas pu être chargée (pas d'Internet, CDN bloqué…)
+  if (typeof mqtt === "undefined") {
+    definirStatutConnexion("deconnecte");
+    afficherErreur(
+      "Librairie MQTT introuvable",
+      "Le fichier mqtt.js n'a pas pu être téléchargé. Vérifiez que cet appareil a accès à Internet, puis rechargez la page."
+    );
+    ajouterHistorique("erreur", "Librairie MQTT non chargée");
+    return;
+  }
+
+  // Page en https + broker en ws:// : les navigateurs bloquent la connexion
+  if (location.protocol === "https:" && ADRESSE_BROKER.startsWith("ws://")) {
+    etat.bloqueHttps = true;
+    afficherErreur(
+      "Connexion non sécurisée bloquée par le navigateur",
+      `Cette page est ouverte en https:// alors que le broker (${ADRESSE_BROKER}) est en ws:// non chiffré. ` +
+      "Faites servir la page en http:// par le Raspberry (python3 -m http.server), " +
+      "ou utilisez un broker en wss:// dans BROKER_URL."
+    );
+  }
+
+  definirStatutConnexion("connexion");
+  ajouterHistorique("systeme", "Connexion au broker…", ADRESSE_BROKER);
+
+  let client;
+  try {
+    client = mqtt.connect(ADRESSE_BROKER, {
+      clientId: `supervision-bal-${Math.random().toString(16).slice(2, 10)}`,
+      clean: true,
+      resubscribe: false,                     // on se réabonne nous-mêmes à chaque connexion
+      connectTimeout: 8000,
+      reconnectPeriod: DELAI_RECONNEXION_MS,  // reconnexion automatique
+      keepalive: KEEPALIVE_S,
+      username: MQTT_UTILISATEUR || undefined,
+      password: MQTT_MOT_DE_PASSE || undefined,
+    });
+  } catch (erreur) {
+    definirStatutConnexion("deconnecte");
+    if (etat.bloqueHttps) {
+      // le navigateur a refusé le ws:// : le bandeau https affiché ci-dessus reste la bonne explication
+      ajouterHistorique("erreur", "Connexion ws:// bloquée (page en https)", erreur.message);
+      return;
+    }
+    afficherErreur(
+      "Adresse du broker invalide",
+      `Impossible d'utiliser « ${ADRESSE_BROKER} » (${erreur.message}). Corrigez la variable BROKER_URL en haut du script.`
+    );
+    ajouterHistorique("erreur", "Adresse du broker invalide", erreur.message);
+    return;
+  }
+  etat.client = client;
+  window.clientMqtt = client; // accessible depuis la console du navigateur pour le débogage
+
+  // Connexion réussie (aussi après chaque reconnexion)
+  client.on("connect", () => {
+    etat.connecte = true;
+    etat.dejaConnecte = true;
+    etat.refusBroker = false;
+    definirStatutConnexion("connecte");
+    masquerErreur();
+    ajouterHistorique("systeme", "Connecté au broker", ADRESSE_BROKER);
+
+    client.subscribe(TOPIC_ETAT, { qos: 0 }, (erreur) => {
+      if (erreur && client.connected) {
+        afficherErreur(
+          "Abonnement refusé",
+          `Le broker refuse l'abonnement au topic ${TOPIC_ETAT} (${erreur.message}). Vérifiez les droits d'accès de Mosquitto.`
+        );
+        ajouterHistorique("erreur", "Abonnement refusé", erreur.message);
+      }
+    });
+  });
+
+  // Nouvelle tentative de connexion en cours
+  client.on("reconnect", () => {
+    definirStatutConnexion("connexion");
+  });
+
+  // Connexion fermée ou impossible à établir
+  client.on("close", () => {
+    if (etat.connecte) {
+      ajouterHistorique("systeme", "Connexion au broker perdue", "Nouvelle tentative automatique…");
+    }
+    etat.connecte = false;
+    definirStatutConnexion("deconnecte");
+    // Un refus du broker ou un blocage https ont déjà leur message précis : on ne l'écrase pas
+    if (etat.bloqueHttps || etat.refusBroker) return;
+    afficherErreur(
+      etat.dejaConnecte ? "Connexion au broker perdue" : "Impossible de se connecter au broker",
+      `Adresse : ${ADRESSE_BROKER}. Nouvelle tentative toutes les ${DELAI_RECONNEXION_MS / 1000} s. ` +
+      "Vérifiez que le Raspberry Pi est allumé et sur le même réseau que cet appareil, " +
+      `que Mosquitto écoute en WebSocket (port ${PORT_WEBSOCKET}) et que l'adresse est la bonne.`
+    );
+  });
+
+  // Erreur signalée par mqtt.js. Dans un navigateur, un broker injoignable ne passe pas par ici
+  // (seulement par « close ») : on y reçoit surtout les refus du broker (identifiants…).
+  client.on("error", (erreur) => {
+    console.error("Erreur MQTT :", erreur);
+    // Codes de refus MQTT 3.1.1 : 1 à 5 (4 = identifiants incorrects, 5 = non autorisé).
+    // Après un refus, mqtt.js ne retente plus : il faut corriger puis recharger la page.
+    if (!etat.connecte && typeof erreur.code === "number" && erreur.code >= 1 && erreur.code <= 5) {
+      etat.refusBroker = true;
+      afficherErreur(
+        "Connexion refusée par le broker",
+        `${erreur.message} (code ${erreur.code}). Vérifiez MQTT_UTILISATEUR et MQTT_MOT_DE_PASSE, ` +
+        "ou la ligne « allow_anonymous true » de Mosquitto, puis rechargez la page."
+      );
+      ajouterHistorique("erreur", "Connexion refusée par le broker", erreur.message);
+      return;
+    }
+    afficherErreur("Erreur de connexion au broker", `${erreur.message || erreur}. Adresse utilisée : ${ADRESSE_BROKER}.`);
+  });
+
+  // Message reçu
+  client.on("message", (topic, contenu, paquet) => {
+    if (topic !== TOPIC_ETAT) return;
+    const texte = contenu.toString();
+    // Après une reconnexion, le broker renvoie le dernier état « retenu » : s'il est identique
+    // au dernier message déjà affiché, on l'ignore pour ne pas le doubler dans l'historique.
+    if (paquet.retain && texte === etat.dernierMessage) return;
+    etat.dernierMessage = texte;
+    traiterMessageEtat(texte);
+  });
+}
+
+
+// =====================================================================
+// 8. DÉMARRAGE
+// =====================================================================
+$("broker-adresse").textContent = ADRESSE_BROKER;
+$("topic-etat").textContent = TOPIC_ETAT;
+$("topic-commande").textContent = TOPIC_COMMANDE;
+$("distance-max").textContent = `${DISTANCE_MAX_CM} cm`;
+$("luminosite-max").textContent = `${LUMINOSITE_MAX} ${LUMINOSITE_UNITE}`;
+$("luminosite-unite").textContent = LUMINOSITE_UNITE;
+$("distance-jauge").setAttribute("aria-valuemax", String(DISTANCE_MAX_CM));
+$("luminosite-jauge").setAttribute("aria-valuemax", String(LUMINOSITE_MAX));
+
+document.querySelectorAll("[data-action]").forEach((bouton) => {
+  bouton.addEventListener("click", () => envoyerCommande(bouton));
+});
+$("bouton-vider").addEventListener("click", viderHistorique);
+
+// Rafraîchit « il y a X min » toutes les 30 secondes
+setInterval(mettreAJourDerniereDetection, 30000);
+
+connecterBroker();
+</script>
+</body>
+</html>

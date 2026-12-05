@@ -28,7 +28,8 @@
   serve lui-même cette page en http :
       cd dossier_de_la_page  &&  python3 -m http.server 8000
   puis ouvrir  http://IP_DU_PI:8000  sur le téléphone (même Wi-Fi que le Pi).
-  Avec BROKER_URL = "auto", la page se connecte alors toute seule au broker du Pi.
+  La page se connecte alors toute seule au broker du Pi (mode « local »).
+  Hébergée en https (Railway…), elle passe d'elle-même au broker public (mode « en ligne »).
   Le téléphone doit avoir Internet pour charger mqtt.js depuis le CDN.
 
   Côté Raspberry Pi, Mosquitto doit accepter les connexions WebSocket
@@ -250,7 +251,7 @@
     opacity: .92;
     transform: rotate(-9deg);
   }
-  .carte-etat[data-etat="courrier"] .tampon { display: block; }
+  .carte-etat[data-etat="courrier"][data-tampon="oui"] .tampon { display: block; }
   .tampon svg { display: block; width: 100%; height: auto; overflow: visible; }
   .tampon text { font-family: var(--police); fill: currentColor; }
 
@@ -762,7 +763,7 @@
   </main>
 
   <footer class="pied">
-    Broker <code id="broker-adresse"></code>, écoute <code id="topic-etat"></code>, commandes <code id="topic-commande"></code>
+    Mode <span id="mode-actif"></span> : broker <code id="broker-adresse"></code>, écoute <code id="topic-etat"></code>, commandes <code id="topic-commande"></code>
   </footer>
 </div>
 
@@ -783,23 +784,31 @@
 // 1. CONFIGURATION — à adapter à votre installation
 // =====================================================================
 
-// Adresse du broker MQTT, en WebSocket.
-//  - "auto" : le broker est sur la machine qui sert cette page. C'est le cas quand le
-//    Raspberry sert la page (python3 -m http.server) : rien d'autre à régler.
-//    Si la page est ouverte comme un fichier local, "auto" essaie ws://raspberrypi.local:9001.
-//  - Adresse fixe du Raspberry sur le réseau local : "ws://192.168.1.42:9001"
-//    (l'IP du Pi s'affiche avec la commande `hostname -I`)
-//  - Broker dans le cloud, obligatoire si la page est hébergée en https (Railway…) :
-//    "wss://adresse-du-broker:8884/mqtt". En https, le navigateur interdit "ws://".
-const BROKER_URL = "auto";
-const PORT_WEBSOCKET = 9001; // port WebSocket de Mosquitto, utilisé par "auto"
+// La page sait fonctionner de deux façons, choisies automatiquement :
+//  - page servie en http:// par le Raspberry (python3 -m http.server) → mode LOCAL ;
+//  - page servie en https:// (Railway…) → mode EN_LIGNE. En https, le navigateur interdit
+//    les brokers en "ws://" non chiffré : il faut un broker en "wss://".
+// MODE = "auto" fait ce choix tout seul ; mettre "local" ou "en_ligne" pour l'imposer.
+const MODE = "auto";
 
-// Topics MQTT (doivent être identiques à ceux du programme du Raspberry Pi)
-const TOPIC_ETAT = "boiteauxlettres/etat";         // le Pi publie ici, la page écoute
-const TOPIC_COMMANDE = "boiteauxlettres/commande"; // la page publie ici, le Pi écoute
+// Mode LOCAL : le Mosquitto du Raspberry.
+//  - broker "auto" = la machine qui sert la page, sur le port WebSocket ci-dessous
+//    (si la page est ouverte comme un simple fichier : ws://raspberrypi.local:9001) ;
+//  - ou une adresse fixe, par exemple "ws://192.168.1.42:9001" (IP du Pi : `hostname -I`).
+const LOCAL = { broker: "auto", prefixe: "" };
+const PORT_WEBSOCKET = 9001;
 
-// Identifiants du broker (laisser vide si Mosquitto accepte les connexions anonymes).
-// Attention : ils sont lisibles par toute personne qui ouvre cette page.
+// Mode EN_LIGNE : un broker public gratuit, joignable de partout.
+// Le préfixe rend les topics uniques sur ce broker partagé par tout le monde :
+// il doit être IDENTIQUE au "prefixe" du broker « en ligne » dans raspberry/boite_aux_lettres.py.
+const EN_LIGNE = { broker: "wss://test.mosquitto.org:8081", prefixe: "bal-f876fa60/" };
+
+// Topics MQTT (identiques à ceux du programme du Raspberry Pi), précédés du préfixe du mode
+const TOPIC_ETAT_BASE = "boiteauxlettres/etat";         // le Pi publie ici, la page écoute
+const TOPIC_COMMANDE_BASE = "boiteauxlettres/commande"; // la page publie ici, le Pi écoute
+
+// Identifiants du broker (laisser vide pour Mosquitto sans mot de passe et pour le broker public).
+// Attention : ils seraient lisibles par toute personne qui ouvre cette page.
 const MQTT_UTILISATEUR = "";
 const MQTT_MOT_DE_PASSE = "";
 
@@ -833,9 +842,12 @@ const etat = {
 // Raccourci pour récupérer un élément HTML par son id
 const $ = (id) => document.getElementById(id);
 
-// Adresse réellement utilisée (traduit "auto" selon la façon dont la page est ouverte)
+// Mode réellement utilisé, puis adresse du broker et topics qui en découlent
+const MODE_ACTIF = MODE === "auto" ? (location.protocol === "https:" ? "en_ligne" : "local") : MODE;
+const REGLAGES = MODE_ACTIF === "en_ligne" ? EN_LIGNE : LOCAL;
+
 function calculerAdresseBroker() {
-  if (BROKER_URL !== "auto") return BROKER_URL;
+  if (REGLAGES.broker !== "auto") return REGLAGES.broker;
   if (location.protocol === "http:" || location.protocol === "https:") {
     const schema = location.protocol === "https:" ? "wss" : "ws";
     return `${schema}://${location.hostname}:${PORT_WEBSOCKET}`;
@@ -843,6 +855,8 @@ function calculerAdresseBroker() {
   return `ws://raspberrypi.local:${PORT_WEBSOCKET}`; // page ouverte comme fichier local
 }
 const ADRESSE_BROKER = calculerAdresseBroker();
+const TOPIC_ETAT = REGLAGES.prefixe + TOPIC_ETAT_BASE;
+const TOPIC_COMMANDE = REGLAGES.prefixe + TOPIC_COMMANDE_BASE;
 
 
 // =====================================================================
@@ -973,9 +987,13 @@ function mettreAJourCarteEtat(animer) {
 // Texte « Dernière détection » + tampon de la poste
 function mettreAJourDerniereDetection() {
   const d = etat.derniereDetection;
-  $("derniere-detection").textContent = d ? formaterDateLisible(d) : "aucune pour le moment";
+  $("derniere-detection").textContent = d
+    ? formaterDateLisible(d)
+    : etat.courrier === true ? "déjà présent à l'ouverture de la page" : "aucune pour le moment";
   const relatif = d ? formaterRelatif(d) : "";
   $("derniere-detection-relative").textContent = relatif ? `(${relatif})` : "";
+  // Le tampon n'apparaît que si l'on connaît l'heure d'arrivée
+  $("carte-etat").dataset.tampon = d ? "oui" : "non";
   if (d) {
     $("tampon-heure").textContent = `${deuxChiffres(d.getHours())}:${deuxChiffres(d.getMinutes())}`;
     $("tampon-jour").textContent = formatJourTampon.format(d).toUpperCase();
@@ -1155,7 +1173,10 @@ function traiterMessageEtat(texte) {
 
   // 3) Carte d'état principale
   const ancienEtat = etat.courrier;
-  const nouveauCourrier = courrier === true && ancienEtat !== true;
+  // Arrivée réellement vue par la page (la boîte était vide juste avant)
+  const nouveauCourrier = courrier === true && ancienEtat === false;
+  // Courrier déjà là à l'ouverture de la page : on ne connaît pas son heure d'arrivée
+  const dejaPresent = courrier === true && ancienEtat === null;
   const courrierReleve = courrier === false && ancienEtat === true;
   if (courrier !== null) {
     if (nouveauCourrier) etat.derniereDetection = date;
@@ -1175,9 +1196,9 @@ function traiterMessageEtat(texte) {
   const resumeMajuscule = resume ? resume.charAt(0).toUpperCase() + resume.slice(1) : "";
 
   if (nouveauCourrier) {
-    // Premier message reçu depuis l'ouverture de la page : le courrier était peut-être déjà là
-    const titre = ancienEtat === null ? "Courrier présent dans la boîte" : "Nouveau courrier détecté !";
-    ajouterHistorique("courrier", titre, resumeMajuscule, date);
+    ajouterHistorique("courrier", "Nouveau courrier détecté !", resumeMajuscule, date);
+  } else if (dejaPresent) {
+    ajouterHistorique("courrier", "Courrier présent dans la boîte", resumeMajuscule, date);
   } else if (courrierReleve) {
     ajouterHistorique("vide", "Courrier relevé : boîte vide", resumeMajuscule, date);
   } else if (courrier === true) {
@@ -1256,7 +1277,7 @@ function connecterBroker() {
       "Connexion non sécurisée bloquée par le navigateur",
       `Cette page est ouverte en https:// alors que le broker (${ADRESSE_BROKER}) est en ws:// non chiffré. ` +
       "Faites servir la page en http:// par le Raspberry (python3 -m http.server), " +
-      "ou utilisez un broker en wss:// dans BROKER_URL."
+      "ou laissez MODE = \"auto\" pour utiliser le broker en ligne (wss://)."
     );
   }
 
@@ -1284,7 +1305,7 @@ function connecterBroker() {
     }
     afficherErreur(
       "Adresse du broker invalide",
-      `Impossible d'utiliser « ${ADRESSE_BROKER} » (${erreur.message}). Corrigez la variable BROKER_URL en haut du script.`
+      `Impossible d'utiliser « ${ADRESSE_BROKER} » (${erreur.message}). Corrigez l'adresse du broker (LOCAL ou EN_LIGNE) en haut du script.`
     );
     ajouterHistorique("erreur", "Adresse du broker invalide", erreur.message);
     return;
@@ -1326,11 +1347,14 @@ function connecterBroker() {
     definirStatutConnexion("deconnecte");
     // Un refus du broker ou un blocage https ont déjà leur message précis : on ne l'écrase pas
     if (etat.bloqueHttps || etat.refusBroker) return;
+    const conseil = MODE_ACTIF === "en_ligne"
+      ? "Vérifiez que cet appareil a accès à Internet. Le broker public peut aussi être momentanément " +
+        "indisponible : en secours, ouvrez la version locale servie par le Raspberry."
+      : "Vérifiez que le Raspberry Pi est allumé et sur le même réseau que cet appareil, " +
+        `que Mosquitto écoute en WebSocket (port ${PORT_WEBSOCKET}) et que l'adresse est la bonne.`;
     afficherErreur(
       etat.dejaConnecte ? "Connexion au broker perdue" : "Impossible de se connecter au broker",
-      `Adresse : ${ADRESSE_BROKER}. Nouvelle tentative toutes les ${DELAI_RECONNEXION_MS / 1000} s. ` +
-      "Vérifiez que le Raspberry Pi est allumé et sur le même réseau que cet appareil, " +
-      `que Mosquitto écoute en WebSocket (port ${PORT_WEBSOCKET}) et que l'adresse est la bonne.`
+      `Adresse : ${ADRESSE_BROKER}. Nouvelle tentative toutes les ${DELAI_RECONNEXION_MS / 1000} s. ${conseil}`
     );
   });
 
@@ -1369,6 +1393,7 @@ function connecterBroker() {
 // =====================================================================
 // 8. DÉMARRAGE
 // =====================================================================
+$("mode-actif").textContent = MODE_ACTIF === "en_ligne" ? "en ligne" : "local";
 $("broker-adresse").textContent = ADRESSE_BROKER;
 $("topic-etat").textContent = TOPIC_ETAT;
 $("topic-commande").textContent = TOPIC_COMMANDE;
